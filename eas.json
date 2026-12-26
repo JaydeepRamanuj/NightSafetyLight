@@ -1,0 +1,16 @@
+{
+  "cli": {
+    "appVersionSource": "local"
+  },
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "node": "22.24.0",
+      "android": {
+        "image": "latest",
+        "buildType": "apk",
+        "withoutCredentials": true
+      }
+    }
+  }
+}
