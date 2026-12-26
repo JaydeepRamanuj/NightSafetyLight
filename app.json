@@ -2,6 +2,7 @@
   "expo": {
     "name": "Night Safety Light",
     "slug": "NightSafetyLight",
+    "owner": "jdr_010",
     "scheme": "nightsafety",
     "version": "2.0.0",
     "orientation": "portrait",
@@ -45,6 +46,11 @@
       ],
       ["expo-location", { "locationWhenInUsePermission": "Adds a map link when you share where you are." }],
       "./plugins/withAppShortcuts"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "c6b29215-73d9-490b-b8a4-1c6bc2582655"
+      }
+    }
   }
 }
