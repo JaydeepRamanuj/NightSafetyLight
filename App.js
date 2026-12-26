@@ -1,427 +1,196 @@
-import React, { useState, useEffect, useRef } from "react";
-import {
-  StyleSheet,
-  Text,
-  View,
-  TouchableOpacity,
-  Switch,
-  SafeAreaView,
-  Dimensions,
-  ScrollView,
-} from "react-native";
+import React, { useCallback, useEffect, useState } from "react";
+import { BackHandler, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import * as Brightness from "expo-brightness";
-import { Audio } from "expo-av";
+import { NavigationBar } from "expo-navigation-bar";
+import * as SplashScreen from "expo-splash-screen";
+import { setAudioModeAsync } from "expo-audio";
+import { useFonts } from "expo-font";
+import { Overpass_400Regular } from "@expo-google-fonts/overpass/400Regular";
+import { Overpass_700Bold } from "@expo-google-fonts/overpass/700Bold";
+import { Overpass_900Black } from "@expo-google-fonts/overpass/900Black";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { CrossIcon, HelpIcon, SettingsIcon, SignIcon } from "./src/components/Icons";
+import useStored from "./src/hooks/useStored";
+import { actionFromUrl } from "./src/lib/contact";
+import { addCrossing } from "./src/lib/nights";
+import FakeCall from "./src/screens/FakeCall";
+import Help from "./src/screens/Help";
+import Home from "./src/screens/Home";
+import Light from "./src/screens/Light";
+import Settings from "./src/screens/Settings";
+import Sign from "./src/screens/Sign";
+import Signs from "./src/screens/Signs";
+import Sos from "./src/screens/Sos";
+import { C, F } from "./src/theme";
 
-const BEEP_URI = "https://actions.google.com/sounds/v1/alarms/beep_short.ogg";
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
-const MODES = [
-  { id: "static-red", label: "Static Red", type: "static", color: "red" },
-  { id: "static-blue", label: "Static Blue", type: "static", color: "blue" },
-  { id: "blinking-slow", label: "Blinking Slow", type: "blink-slow" },
-  { id: "blinking-fast", label: "Blinking Fast", type: "blink-fast" },
-  { id: "police", label: "Police/Ambulance", type: "police" },
+const DEFAULTS = {
+  pattern: "beacon",
+  torch: false,
+  sound: false,
+  lookPrompt: true,
+  traffic: "left",
+  lightOnOpen: false,
+  contactName: "",
+  contactPhone: "",
+  emergencyNumber: "112",
+  alarm: true,
+  callerName: "Home",
+  ownSigns: [],
+};
+
+// Anything shorter is a test, not a crossing.
+const CROSSING_MS = 5000;
+
+const TABS = [
+  { id: "cross", label: "Cross", Icon: CrossIcon },
+  { id: "signs", label: "Signs", Icon: SignIcon },
+  { id: "help", label: "Help", Icon: HelpIcon },
+  { id: "settings", label: "Settings", Icon: SettingsIcon },
 ];
 
+const LAUNCH = {
+  cross: { type: "light" },
+  sos: { type: "sos" },
+  call: { type: "call", delay: 5 },
+};
+
 export default function App() {
-  const [activeScreen, setActiveScreen] = useState("home"); // 'home', 'flashing', 'white'
+  const [fontsLoaded, fontError] = useFonts({ Overpass_400Regular, Overpass_700Bold, Overpass_900Black });
+  const [settings, update, settingsReady] = useStored("settings", DEFAULTS);
+  const [nights, updateNights] = useStored("nights", {});
+  const [tab, setTab] = useState("cross");
+  const [live, setLive] = useState(null); // the full-screen thing that's on, if any
+  const [launched, setLaunched] = useState(false);
 
-  const [selectedMode, setSelectedMode] = useState("blinking-slow");
-  const [soundEnabled, setSoundEnabled] = useState(false);
-  const [flashColor, setFlashColor] = useState("black");
-
-  const [originalBrightness, setOriginalBrightness] = useState(null);
-  const soundRef = useRef(null);
-
-  // Load sound once
   useEffect(() => {
-    async function loadSound() {
-      try {
-        const { sound } = await Audio.Sound.createAsync({ uri: BEEP_URI });
-        soundRef.current = sound;
-      } catch (e) {
-        console.warn("Failed to load sound", e);
-      }
-    }
-    loadSound();
-
-    return () => {
-      if (soundRef.current) {
-        soundRef.current.unloadAsync();
-      }
-    };
+    setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: false }).catch((e) =>
+      console.warn("Audio setup failed", e),
+    );
+    // Home-screen shortcuts and nightsafety:// links while the app is running.
+    const sub = Linking.addEventListener("url", ({ url }) => {
+      const action = actionFromUrl(url);
+      if (action) setLive({ ...LAUNCH[action], key: Date.now() });
+    });
+    return () => sub.remove();
   }, []);
 
-  // Handle brightness and cleanup
+  // On a fresh start, a shortcut wins over "light up when the app opens".
   useEffect(() => {
-    let brightnessRestored = false;
+    if (!settingsReady) return;
+    Linking.getInitialURL()
+      .catch(() => null)
+      .then((url) => {
+        const action = actionFromUrl(url) ?? (settings.lightOnOpen ? "cross" : null);
+        if (action) setLive(LAUNCH[action]);
+        setLaunched(true);
+      });
+  }, [settingsReady]);
 
-    const setupBrightness = async () => {
-      try {
-        const { status } = await Brightness.requestPermissionsAsync();
-        if (status === "granted") {
-          const current = await Brightness.getBrightnessAsync();
-          setOriginalBrightness(current);
-          await Brightness.setBrightnessAsync(1);
-        }
-      } catch (err) {
-        console.warn("Brightness error:", err);
-      }
-    };
-
-    const restoreBrightness = async () => {
-      try {
-        if (originalBrightness !== null && !brightnessRestored) {
-          await Brightness.setBrightnessAsync(originalBrightness);
-          brightnessRestored = true;
-        }
-      } catch (err) {
-        console.warn("Brightness restore error:", err);
-      }
-    };
-
-    if (activeScreen !== "home") {
-      setupBrightness();
-    } else {
-      restoreBrightness();
-    }
-
-    return () => {
-      restoreBrightness();
-    };
-  }, [activeScreen]);
-
-  // Handle flashing interval & sound
+  const ready = launched && (fontsLoaded || !!fontError);
   useEffect(() => {
-    let colorInterval;
-    let soundInterval;
+    if (ready) SplashScreen.hideAsync().catch(() => {});
+  }, [ready]);
 
-    if (activeScreen === "flashing") {
-      const modeConfig = MODES.find((m) => m.id === selectedMode);
-
-      if (modeConfig.type === "static") {
-        setFlashColor(modeConfig.color);
-      } else if (modeConfig.type === "blink-slow") {
-        setFlashColor("red");
-        colorInterval = setInterval(() => {
-          setFlashColor((prev) => (prev === "red" ? "blue" : "red"));
-        }, 1000);
-      } else if (modeConfig.type === "blink-fast") {
-        setFlashColor("red");
-        colorInterval = setInterval(() => {
-          setFlashColor((prev) => {
-            if (prev === "red") return "white";
-            if (prev === "white") return "blue";
-            return "red";
-          });
-        }, 250);
-      } else if (modeConfig.type === "police") {
-        setFlashColor("black"); // Start black briefly
-        let tick = 0;
-        colorInterval = setInterval(() => {
-          // Triple flash Red (On, Off, On, Off, On, Off) -> 6 ticks
-          // Triple flash Blue (On, Off, On, Off, On, Off) -> 6 ticks
-          // Total 12 ticks for a full cycle
-          const cyclePosition = tick % 12;
-
-          if (cyclePosition < 6) {
-            // First half: Red flashing
-            setFlashColor(cyclePosition % 2 === 0 ? "red" : "black");
-          } else {
-            // Second half: Blue flashing
-            setFlashColor(cyclePosition % 2 === 0 ? "blue" : "black");
-          }
-
-          tick++;
-        }, 50); // 50ms per tick for very rapid strobe
+  // Android's back gesture is easy to trigger by accident, so it can't switch
+  // off anything that's lit. It does hang up a pretend call.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (live) {
+        if (live.type === "call") setLive(null);
+        return true;
       }
-
-      // Optional Beep logic (Every 1 second)
-      if (
-        soundEnabled &&
-        soundRef.current &&
-        (modeConfig.type === "blink-slow" || modeConfig.type === "blink-fast" || modeConfig.type === "police")
-      ) {
-        soundInterval = setInterval(async () => {
-          try {
-            await soundRef.current.replayAsync();
-          } catch (e) {
-            console.warn(e);
-          }
-        }, 1000);
+      if (tab !== "cross") {
+        setTab("cross");
+        return true;
       }
-    }
+      return false;
+    });
+    return () => sub.remove();
+  }, [live, tab]);
 
-    return () => {
-      if (colorInterval) clearInterval(colorInterval);
-      if (soundInterval) clearInterval(soundInterval);
-    };
-  }, [activeScreen, selectedMode, soundEnabled]);
+  const stop = useCallback(() => setLive(null), []);
+  const stopCrossing = useCallback((litFor) => {
+    if (litFor >= CROSSING_MS) updateNights((n) => addCrossing(n, new Date()));
+    setLive(null);
+  }, []);
 
-  const stopAll = () => setActiveScreen("home");
+  if (!ready) return <View style={styles.app} />;
 
-  if (activeScreen === "flashing") {
+  if (live) {
     return (
-      <TouchableOpacity
-        activeOpacity={1}
-        style={[styles.fullscreen, { backgroundColor: flashColor }]}
-        onPress={stopAll}
-      >
-        <StatusBar hidden={true} />
-        <View style={styles.fullscreenTextContainer}>
-          <Text style={styles.stopText}>Tap anywhere to stop</Text>
-        </View>
-      </TouchableOpacity>
+      <SafeAreaProvider style={styles.app}>
+        <StatusBar hidden />
+        {Platform.OS === "android" && <NavigationBar hidden />}
+        {live.type === "light" && (
+          <Light key={live.key} settings={settings} play={live.play} onStop={live.play ? stop : stopCrossing} />
+        )}
+        {live.type === "sign" && <Sign sign={live.sign} onStop={stop} />}
+        {live.type === "sos" && <Sos settings={settings} onStop={stop} />}
+        {live.type === "call" && (
+          <FakeCall key={live.key} caller={settings.callerName.trim() || "Home"} delay={live.delay} onStop={stop} />
+        )}
+      </SafeAreaProvider>
     );
   }
-
-  if (activeScreen === "white") {
-    return (
-      <TouchableOpacity
-        activeOpacity={1}
-        style={[styles.fullscreen, { backgroundColor: "white" }]}
-        onPress={stopAll}
-      >
-        <StatusBar hidden={true} />
-        <View style={styles.fullscreenTextContainer}>
-          <Text style={[styles.stopText, { color: "black" }]}>
-            Tap anywhere to stop
-          </Text>
-        </View>
-      </TouchableOpacity>
-    );
-  }
-
-  const selectedModeLabel = MODES.find((m) => m.id === selectedMode)?.label;
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaProvider style={styles.app}>
       <StatusBar style="light" hidden={false} />
-
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        style={styles.scrollView}
-      >
-        <View style={styles.header}>
-          <Text style={styles.title}>Night Crossing Safety</Text>
-        </View>
-
-        <View style={styles.modeSection}>
-          <Text style={styles.sectionTitle}>Select Light Mode</Text>
-
-          <View style={styles.modeGrid}>
-            {MODES.map((mode) => (
-              <TouchableOpacity
-                key={mode.id}
-                style={[
-                  styles.modeButton,
-                  selectedMode === mode.id && styles.modeButtonActive,
-                ]}
-                onPress={() => setSelectedMode(mode.id)}
+      {Platform.OS === "android" && <NavigationBar hidden={false} style="dark" />}
+      <SafeAreaView style={{ flex: 1 }} edges={["top", "left", "right"]}>
+        {tab === "cross" && (
+          <Home
+            settings={settings}
+            update={update}
+            nights={nights}
+            onCross={() => setLive({ type: "light" })}
+            onPlay={(play) => setLive({ type: "light", play })}
+          />
+        )}
+        {tab === "signs" && (
+          <Signs settings={settings} update={update} onShow={(sign) => setLive({ type: "sign", sign })} />
+        )}
+        {tab === "help" && (
+          <Help
+            settings={settings}
+            onSos={() => setLive({ type: "sos" })}
+            onCall={(delay) => setLive({ type: "call", delay })}
+            onSetUp={() => setTab("settings")}
+          />
+        )}
+        {tab === "settings" && <Settings settings={settings} update={update} />}
+      </SafeAreaView>
+      <SafeAreaView edges={["bottom"]} style={styles.bar}>
+        <View accessibilityRole="tablist" style={styles.tabs}>
+          {TABS.map(({ id, label, Icon }) => {
+            const on = id === tab;
+            const color = on ? C.amber : C.paintDim;
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="tab"
+                aria-selected={on}
+                accessibilityLabel={label}
+                onPress={() => setTab(id)}
+                style={styles.tab}
               >
-                <Text
-                  style={[
-                    styles.modeButtonText,
-                    selectedMode === mode.id && styles.modeButtonTextActive,
-                  ]}
-                >
-                  {mode.label}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          <View style={styles.indicatorContainer}>
-            <Text style={styles.indicatorText}>
-              Selected Mode:{" "}
-              <Text style={styles.indicatorHighlight}>{selectedModeLabel}</Text>
-            </Text>
-          </View>
+                <Icon color={color} />
+                <Text style={[styles.tabText, { color }]}>{label}</Text>
+              </Pressable>
+            );
+          })}
         </View>
-
-        <View style={styles.centerPad}>
-          <View style={styles.toggleContainer}>
-            <Text style={styles.toggleText}>Alert Sound</Text>
-            <Switch
-              value={soundEnabled}
-              onValueChange={setSoundEnabled}
-              trackColor={{ false: "#767577", true: "#81b0ff" }}
-              thumbColor={soundEnabled ? "#f5dd4b" : "#f4f3f4"}
-            />
-          </View>
-
-          <TouchableOpacity
-            style={styles.startButton}
-            onPress={() => setActiveScreen("flashing")}
-          >
-            <Text style={styles.startButtonText}>START SAFETY LIGHT</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.whiteFlashButton}
-            onPress={() => setActiveScreen("white")}
-          >
-            <Text style={styles.whiteFlashText}>White Flash Mode</Text>
-          </TouchableOpacity>
-        </View>
-      </ScrollView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </SafeAreaProvider>
   );
 }
 
-const { width, height } = Dimensions.get("window");
-
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#121212", // dark background
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    alignItems: "center",
-    paddingVertical: 40,
-    paddingHorizontal: 20,
-  },
-  header: {
-    marginBottom: 40,
-    marginTop: 20,
-  },
-  title: {
-    fontSize: 28,
-    fontWeight: "bold",
-    color: "#ffffff",
-    textAlign: "center",
-  },
-  modeSection: {
-    width: "100%",
-    marginBottom: 40,
-    backgroundColor: "#1e1e1e",
-    padding: 20,
-    borderRadius: 15,
-  },
-  sectionTitle: {
-    color: "#ffffff",
-    fontSize: 18,
-    fontWeight: "600",
-    marginBottom: 15,
-    textAlign: "center",
-  },
-  modeGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    justifyContent: "space-between",
-  },
-  modeButton: {
-    width: "48%",
-    backgroundColor: "#333333",
-    paddingVertical: 12,
-    borderRadius: 8,
-    marginBottom: 12,
-    borderWidth: 2,
-    borderColor: "transparent",
-  },
-  modeButtonActive: {
-    borderColor: "#00e676",
-    backgroundColor: "#2a4d36",
-  },
-  modeButtonText: {
-    color: "#aaaaaa",
-    textAlign: "center",
-    fontWeight: "500",
-  },
-  modeButtonTextActive: {
-    color: "#ffffff",
-    fontWeight: "bold",
-  },
-  indicatorContainer: {
-    marginTop: 10,
-    paddingTop: 15,
-    borderTopWidth: 1,
-    borderTopColor: "#333",
-  },
-  indicatorText: {
-    color: "#dddddd",
-    textAlign: "center",
-    fontSize: 16,
-  },
-  indicatorHighlight: {
-    color: "#00e676",
-    fontWeight: "bold",
-  },
-  centerPad: {
-    alignItems: "center",
-    width: "100%",
-  },
-  startButton: {
-    backgroundColor: "#00e676", // bright green
-    paddingVertical: 20,
-    paddingHorizontal: 40,
-    borderRadius: 15,
-    marginBottom: 30,
-    width: "100%",
-    elevation: 5,
-    shadowColor: "#00e676",
-    shadowOpacity: 0.5,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
-  },
-  startButtonText: {
-    color: "#ffffff",
-    fontSize: 20,
-    fontWeight: "bold",
-    textAlign: "center",
-  },
-  whiteFlashButton: {
-    backgroundColor: "#121212",
-    paddingVertical: 15,
-    paddingHorizontal: 30,
-    borderRadius: 10,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: "#ffffff",
-    width: "100%",
-  },
-  whiteFlashText: {
-    color: "#ffffff",
-    fontSize: 16,
-    fontWeight: "600",
-    textAlign: "center",
-  },
-  toggleContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "#222222",
-    padding: 15,
-    borderRadius: 10,
-    marginBottom: 30,
-    width: "100%",
-  },
-  toggleText: {
-    color: "#ffffff",
-    fontSize: 18,
-    marginRight: 15,
-  },
-  fullscreen: {
-    flex: 1,
-    width,
-    height,
-    justifyContent: "flex-end",
-    alignItems: "center",
-  },
-  fullscreenTextContainer: {
-    marginBottom: 50,
-    backgroundColor: "rgba(0,0,0,0.5)",
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: 20,
-  },
-  stopText: {
-    color: "white",
-    fontSize: 16,
-    fontWeight: "bold",
-  },
+  app: { flex: 1, backgroundColor: C.asphalt },
+  bar: { backgroundColor: C.kerb },
+  tabs: { flexDirection: "row" },
+  tab: { flex: 1, minHeight: 64, alignItems: "center", justifyContent: "center", gap: 4 },
+  tabText: { fontFamily: F.strong, fontSize: 13 },
 });
